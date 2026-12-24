@@ -229,8 +229,8 @@ module SayIP
     end
 
     # "10.8.0.9" -> "one zero dot eight dot zero dot nine"
-    def spell_ip(ip)
-      ip.each_char.map { |ch| SPOKEN_CHARS.fetch(ch) }.join(' ')
+    def spell_ip(address)
+      address.each_char.map { |ch| SPOKEN_CHARS.fetch(ch) }.join(' ')
     end
 
     # Render text with asl-tts and play it on the node. With wait_for_idle,
