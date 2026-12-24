@@ -1,3 +1,16 @@
+sayip-node-utils (1.0.18-1) unstable; urgency=medium
+
+  * Speak all announcements with asl-tts (Piper) instead of shipped ulaw
+    prompts and stitched digit sounds; depend on asl3-tts.
+  * Drop the bundled prompts from /usr/local/share/asterisk/sounds.
+  * Add TTS_VOICE and TTS_SPEED to /etc/default/sayip; TTS_SPEED is passed
+    as -l only when asl-tts supports it (asl3-tts 3.0+).
+  * Remove ASTSND, CUSTOM_SOUNDS, and SLEEP_AFTER_INTRO settings.
+  * Run the busy-channel check after rendering speech so Piper's delay does
+    not let the channel turn busy before playback.
+
+ -- "Jory A. Pratt, W5GLE" <geekypenguin@gmail.com>  Thu, 24 Dec 2026 11:15:00 -0600
+
 sayip-node-utils (1.0.17-1) unstable; urgency=medium
 
   * Fix postinst/config node extraction from sayip.conf: use sed -E so

@@ -8,40 +8,36 @@
 require 'ipaddr'
 require 'net/http'
 require 'socket'
-require 'tempfile'
+require 'tmpdir'
 require 'uri'
 
 module SayIP
   class Utils
-    LOCAL_AUDIO_FILE = 'ip-address'
-    PUBLIC_AUDIO_PATH = 'public-ip-address'
-    HALT_AUDIO = 'halt'
-    REBOOT_AUDIO = 'reboot'
+    HALT_TEXT = 'The node is shutting down.'
+    REBOOT_TEXT = 'The node is rebooting.'
 
     IP_URLS = [
       'https://api.ipify.org',
       'https://ifconfig.me'
     ].freeze
 
-    CHAR_SOUND_MAP = {
-      '.' => 'letters/dot.ulaw',
-      '-' => 'letters/dash.ulaw',
-      '=' => 'letters/equals.ulaw',
-      '/' => 'letters/slash.ulaw',
-      '!' => 'letters/exclaimation-point.ulaw',
-      '@' => 'letters/at.ulaw',
-      '$' => 'letters/dollar.ulaw'
+    SPOKEN_CHARS = {
+      '0' => 'zero', '1' => 'one', '2' => 'two', '3' => 'three', '4' => 'four',
+      '5' => 'five', '6' => 'six', '7' => 'seven', '8' => 'eight', '9' => 'nine',
+      '.' => 'dot'
     }.freeze
 
     DEFAULT_SKIP_PREFIXES = %w[lo docker veth br-].freeze
     ULAW_BYTES_PER_SEC = 8000.0
     CONFIG_PATH = '/etc/default/sayip'
+    # Piper needs a few seconds per phrase, longer on a Raspberry Pi.
+    TTS_TIMEOUT = 120.0
 
     DEFAULT_CONFIG = {
-      astsnd: '/usr/share/asterisk/sounds/en',
-      custom_sounds: '/usr/local/share/asterisk/sounds',
+      tts_binary: '/usr/bin/asl-tts',
+      tts_voice: '',
+      tts_speed: '',
       playback_padding: 0.5,
-      sleep_after_intro: 0.0,
       skip_if_prefix: DEFAULT_SKIP_PREFIXES,
       local_ip_mode: 'default_route',
       local_ip_interface: '',
@@ -185,20 +181,14 @@ module SayIP
         exit 1
       end
 
-      return unless ensure_channel_idle(node)
-
-      warn 'Warning: Intro audio failed; continuing with IP announcement' unless play_audio(node, LOCAL_AUDIO_FILE)
-      wait_for_playback(LOCAL_AUDIO_FILE)
-
       ips = get_local_ips
       if ips.empty?
         warn 'Warning: No local IP addresses found'
         return
       end
 
-      ips.each do |ip|
-        speak_text(ip, node)
-      end
+      text = ips.map { |ip| "Local I P address #{spell_ip(ip)}." }.join(' ')
+      exit 1 unless speak(node, text, wait_for_idle: true)
     end
 
     def say_public_ip(node, program_name: $PROGRAM_NAME)
@@ -207,20 +197,13 @@ module SayIP
         exit 1
       end
 
-      return unless ensure_channel_idle(node)
-
       ip = get_public_ip
       unless ip
         $stderr.puts 'Failed to retrieve a valid public IP address from all sources'
         exit 1
       end
 
-      unless play_audio(node, PUBLIC_AUDIO_PATH)
-        $stderr.puts 'Failed to play public IP intro audio'
-        exit 1
-      end
-      wait_for_playback(PUBLIC_AUDIO_PATH)
-      speak_text(ip, node)
+      exit 1 unless speak(node, "Public I P address #{spell_ip(ip)}.", wait_for_idle: true)
     end
 
     def halt_system(node, force: false, program_name: $PROGRAM_NAME)
@@ -229,10 +212,7 @@ module SayIP
         exit 1
       end
 
-      if validate_node(node)
-        play_audio(node, HALT_AUDIO)
-        wait_for_playback(HALT_AUDIO)
-      end
+      speak(node, HALT_TEXT) if validate_node(node)
 
       run_shutdown(:halt)
     end
@@ -243,12 +223,51 @@ module SayIP
         exit 1
       end
 
-      if validate_node(node)
-        play_audio(node, REBOOT_AUDIO)
-        wait_for_playback(REBOOT_AUDIO)
-      end
+      speak(node, REBOOT_TEXT) if validate_node(node)
 
       run_shutdown(:reboot)
+    end
+
+    # "10.8.0.9" -> "one zero dot eight dot zero dot nine"
+    def spell_ip(ip)
+      ip.each_char.map { |ch| SPOKEN_CHARS.fetch(ch) }.join(' ')
+    end
+
+    # Render text with asl-tts and play it on the node. With wait_for_idle,
+    # the busy check runs after rendering so Piper's delay cannot let the
+    # channel turn busy between the check and playback.
+    def speak(node, text, wait_for_idle: false)
+      Dir.mktmpdir('sayip-tts-') do |dir|
+        # Asterisk must read the audio even when the renderer ran as root.
+        File.chmod(0o755, dir)
+        base = File.join(dir, 'msg')
+        return false unless render_tts(node, text, base)
+
+        ulaw = "#{base}.ul"
+        File.chmod(0o644, ulaw)
+        return false if wait_for_idle && !ensure_channel_idle(node)
+        return false unless play_audio(node, base)
+
+        sleep(ulaw_duration(ulaw))
+        true
+      end
+    end
+
+    def tts_argv(node, text, base)
+      argv = [@config[:tts_binary], '-n', node.to_s, '-t', text]
+      voice = @config[:tts_voice].to_s.strip
+      argv += ['-v', voice] unless voice.empty?
+      speed = @config[:tts_speed].to_s.strip
+      unless speed.empty?
+        if !speed.match?(/\A\d+(\.\d+)?\z/) || speed.to_f <= 0
+          warn "Warning: Invalid TTS_SPEED #{speed.inspect}; using the voice's default speed"
+        elsif tts_supports_length_scale?
+          argv += ['-l', speed]
+        else
+          warn 'Warning: This asl-tts does not support -l (needs asl3-tts 3.0+); ignoring TTS_SPEED'
+        end
+      end
+      argv + ['-f', base]
     end
 
     private
@@ -274,14 +293,12 @@ module SayIP
 
     def apply_config_setting(config, key, value)
       case key
-      when 'ASTSND'
-        config[:astsnd] = value
-      when 'CUSTOM_SOUNDS'
-        config[:custom_sounds] = value
+      when 'TTS_VOICE'
+        config[:tts_voice] = value
+      when 'TTS_SPEED'
+        config[:tts_speed] = value
       when 'PLAYBACK_PADDING'
         config[:playback_padding] = value.to_f
-      when 'SLEEP_AFTER_INTRO'
-        config[:sleep_after_intro] = value.to_f
       when 'SKIP_IF_PREFIX'
         config[:skip_if_prefix] = value
       when 'LOCAL_IP_MODE'
@@ -511,82 +528,56 @@ module SayIP
       nil
     end
 
-    def resolve_ulaw_path(basename)
-      base = basename.sub(/\.ulaw\z/, '')
-      if base.include?('/')
-        path = "#{base}.ulaw"
-        return path if File.exist?(path)
-      else
-        [@config[:custom_sounds], @config[:astsnd]].each do |dir|
-          path = File.join(dir, "#{base}.ulaw")
-          return path if File.exist?(path)
-        end
-      end
-      nil
-    end
-
     def ulaw_duration(path)
       size = File.size?(path) || 0
       (size / ULAW_BYTES_PER_SEC) + @config[:playback_padding]
     end
 
-    def wait_for_playback(audio_path)
-      ulaw = resolve_ulaw_path(audio_path)
-      duration = if ulaw
-                   ulaw_duration(ulaw)
-                 elsif @config[:sleep_after_intro].positive?
-                   @config[:sleep_after_intro]
-                 else
-                   5.0
-                 end
-      sleep(duration)
-    end
-
-    def add_sound(output_file, sound_file)
-      full_path = File.join(@config[:astsnd], sound_file)
-
-      unless File.exist?(full_path)
-        warn "Warning: Sound file #{full_path} not found, skipping..."
-        return
+    def render_tts(node, text, base)
+      binary = @config[:tts_binary]
+      unless File.executable?(binary)
+        warn "Warning: #{binary} not found; install the asl3-tts package"
+        return false
       end
 
-      File.open(full_path, 'rb') do |sound_fh|
-        output_file.write(sound_fh.read)
+      log = "#{base}.log"
+      # asl-tts warns and falls back to / when started from an unreadable cwd.
+      pid = Process.spawn(*tts_argv(node, text, base),
+                          chdir: File.dirname(base), in: File::NULL, out: File::NULL, err: log)
+      status = wait_with_timeout(pid, TTS_TIMEOUT)
+      unless status&.success?
+        reason = status ? File.read(log).lines.last.to_s.strip : "timed out after #{TTS_TIMEOUT.to_i}s"
+        warn "Warning: asl-tts failed: #{reason.empty? ? 'no output' : reason}"
+        return false
       end
+
+      return true if File.size?("#{base}.ul")
+
+      warn 'Warning: asl-tts did not produce any audio'
+      false
     end
 
-    def speak_text(text, node)
-      speaktext = text.downcase
+    def wait_with_timeout(pid, timeout)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      loop do
+        _, status = Process.waitpid2(pid, Process::WNOHANG)
+        return status if status
 
-      Tempfile.create(['localmsg', '.ulaw'], '/tmp') do |tmp|
-        tmp.binmode
-        speaktext.each_char do |ch|
-          sound_file = char_to_sound(ch)
-          if sound_file
-            add_sound(tmp, sound_file)
-          else
-            warn "Unsupported character: #{ch}"
-          end
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          Process.kill('KILL', pid)
+          Process.waitpid(pid)
+          return nil
         end
-        tmp.flush
-        tmp.fsync
-        tmp.chmod(0o644)
-
-        play_path = tmp.path.sub(/\.ulaw\z/, '')
-        play_audio(node, play_path)
-        sleep(ulaw_duration(tmp.path))
+        sleep(0.1)
       end
     end
 
-    def char_to_sound(ch)
-      case ch
-      when /[A-Za-z_]/
-        "letters/#{ch}.ulaw"
-      when /[0-9]/
-        "digits/#{ch}.ulaw"
-      else
-        CHAR_SOUND_MAP[ch]
-      end
+    # asl3-tts 3.0+ documents -l (length scale); older releases reject unknown flags.
+    def tts_supports_length_scale?
+      help = IO.popen([@config[:tts_binary], '-h'], err: %i[child out], &:read).to_s.downcase
+      help.include?('-l ') || help.include?('length_scale')
+    rescue StandardError
+      false
     end
 
     def run_shutdown(kind)

@@ -6,6 +6,8 @@ This is a Debian package for AllStarLink V3 nodes that speaks the node's IP addr
 
 IPv4 is supported for IP discovery and announcement. IPv6 addresses are intentionally ignored.
 
+Announcements are spoken with `asl-tts` (Piper) from the AllStarLink `asl3-tts` package, which is installed automatically as a dependency. Rendering takes a few seconds (longer on a Raspberry Pi), so expect a short pause after a DTMF command before the node speaks.
+
 ---
 
 ## 🔧 Installation
@@ -39,7 +41,7 @@ sudo apt upgrade sayip-node-utils
 This will:
 - Install the `sayip-node-utils` Ruby script to `/usr/sbin/sayip-node-utils`
 - Install the core library and `configure-rpt-sayip.sh` to `/usr/lib/sayip-node-utils/`
-- Install audio files to `/usr/local/share/asterisk/sounds/`
+- Pull in `asl3-tts` for speech
 - Install `/etc/default/sayip` and `/etc/sudoers.d/sayip-node-utils`
 - Create `/etc/asterisk/custom/rpt/sayip.conf` with DTMF commands for your node (existing customized files are left alone unless the node number changes)
 - Update `/etc/asterisk/rpt.conf` so `functions`, `phone_functions`, and `link_functions` use your node's SayIP function table (needed for IAX/phone DTMF)
@@ -83,7 +85,7 @@ Use the following DTMF commands from your AllStar node:
 
 ### Runtime settings (`/etc/default/sayip`)
 
-Playback timing, sound paths, local IP filtering, and busy-channel behavior are tuned in `/etc/default/sayip`. The package creates this file on first install; upgrades do not overwrite your changes.
+Voice, speech speed, playback timing, local IP filtering, and busy-channel behavior are tuned in `/etc/default/sayip`. The package creates this file on first install; upgrades do not overwrite your changes.
 
 **Edit settings:**
 
@@ -103,10 +105,9 @@ Copy only the variables you want to add or change; leave your existing values in
 
 | Variable | Purpose |
 |----------|---------|
-| `ASTSND` | Asterisk sound directory for digits and letters |
-| `CUSTOM_SOUNDS` | Directory for package prompt files |
+| `TTS_VOICE` | Piper voice for `asl-tts -v` (a model in `/var/lib/piper-tts` or an asl3-tts 3.x preset such as `male`/`female`); empty uses the default voice |
+| `TTS_SPEED` | Piper length scale for `asl-tts -l` (asl3-tts 3.0+); above `1.0` is slower, e.g. `1.3`; empty uses the voice's speed |
 | `PLAYBACK_PADDING` | Extra seconds added after calculated ulaw playback |
-| `SLEEP_AFTER_INTRO` | Fixed intro delay; `0` derives delay from audio file size |
 | `SKIP_IF_PREFIX` | Comma-separated interface prefixes to skip in `all` mode (docker, veth, etc.) |
 | `LOCAL_IP_MODE` | `default_route` uses the kernel default route; `all` announces every non-skipped address |
 | `LOCAL_IP_INTERFACE` | Announce only this interface (overrides other local IP settings) |
@@ -116,7 +117,7 @@ Copy only the variables you want to add or change; leave your existing values in
 | `BUSY_WAIT_MAX` | Seconds to wait for idle channel before skipping (`0` = skip immediately if busy) |
 | `BUSY_POLL_INTERVAL` | Seconds between busy checks while waiting |
 
-Before announcing local or public IP, the script checks `rpt xnode` and `rpt stats` for **local RX** activity and an ID **queued in tail**. Transmitter keyed alone (hangtime or linked audio) and Identifier `QUEUED FOR CLEANUP` (normal ASL3 idle) are not treated as busy, so `*A1`/`*A3` work on connected nodes. If the receiver is busy or an ID is queued in the tail, it waits up to `BUSY_WAIT_MAX` seconds (default 120), then skips if still busy. Set `BUSY_CHECK=no` to restore always-announce behavior.
+Before playing a local or public IP announcement (after the speech is rendered), the script checks `rpt xnode` and `rpt stats` for **local RX** activity and an ID **queued in tail**. Transmitter keyed alone (hangtime or linked audio) and Identifier `QUEUED FOR CLEANUP` (normal ASL3 idle) are not treated as busy, so `*A1`/`*A3` work on connected nodes. If the receiver is busy or an ID is queued in the tail, it waits up to `BUSY_WAIT_MAX` seconds (default 120), then skips if still busy. Set `BUSY_CHECK=no` to restore always-announce behavior.
 
 `LOCAL_IP_MODE=default_route` follows the kernel default route. If your default route is `wlan0` but you reach the node over a VPN such as `wrinkles`, set either:
 
@@ -189,7 +190,6 @@ sudo apt remove sayip-node-utils
 
 This will:
 - Remove the `sayip-node-utils` script and library
-- Remove the audio files
 - Stop and disable the systemd service
 - **Note:** `/etc/asterisk/custom/rpt/sayip.conf` is preserved
 
@@ -208,7 +208,6 @@ Purging also removes `/etc/default/sayip` and `/etc/sudoers.d/sayip-node-utils`.
 
 - **Script**: `/usr/sbin/sayip-node-utils` - CLI entry point
 - **Library**: `/usr/lib/sayip-node-utils/utils.rb` - Core logic
-- **Audio Files**: `/usr/local/share/asterisk/sounds/` - Audio prompts (`.ulaw` files)
 - **Configuration**: `/etc/asterisk/custom/rpt/sayip.conf` - DTMF command configuration
 - **Environment**: `/etc/default/sayip` - Runtime tuning
 - **Sudoers**: `/etc/sudoers.d/sayip-node-utils` - Halt/reboot permissions for `asterisk`

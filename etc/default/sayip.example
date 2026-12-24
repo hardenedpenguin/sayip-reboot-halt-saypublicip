@@ -1,17 +1,18 @@
 # Configuration for sayip-node-utils
 # Copy to /etc/default/sayip or let the package install this file on first install.
 
-# Asterisk sound directory for digits and letters (locale-specific).
-ASTSND=/usr/share/asterisk/sounds/en
+# Piper voice passed to asl-tts -v: a model in /var/lib/piper-tts such as
+# en_US-amy-low.onnx, or an asl3-tts 3.x preset (male, female).
+# Empty uses the asl-tts default voice.
+TTS_VOICE=
 
-# Directory containing package prompt files (ip-address, halt, reboot, etc.).
-CUSTOM_SOUNDS=/usr/local/share/asterisk/sounds
+# Piper length scale passed to asl-tts -l (asl3-tts 3.0+ only): below 1.0
+# speaks faster, above 1.0 slower (e.g. 1.3 for easier copying of IPs).
+# Empty uses the voice's own speed.
+TTS_SPEED=
 
 # Extra seconds added after calculated ulaw playback duration.
 PLAYBACK_PADDING=0.5
-
-# Fixed delay after intro prompts; 0 means derive duration from the audio file size.
-SLEEP_AFTER_INTRO=0
 
 # Comma-separated interface name prefixes to skip when announcing local IPs.
 SKIP_IF_PREFIX=docker,veth,br-

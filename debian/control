@@ -12,6 +12,7 @@ Architecture: all
 Depends: ${misc:Depends},
          ruby (>= 2.1),
          asl3-asterisk,
+         asl3-tts,
          sudo,
          debconf (>= 0.5) | debconf-2.0
 Description: SayIP and node control utilities for AllStarLink
@@ -21,7 +22,8 @@ Description: SayIP and node control utilities for AllStarLink
   - Control node shutdown (halt) via DTMF commands
   - Control node reboot via DTMF commands
  .
+ Announcements are spoken with asl-tts (Piper) from the asl3-tts package.
+ .
  This package includes:
   - sayip-node-utils: Unified Ruby script for all functionality
-  - Audio files for IP announcements and system control
   - Example configuration for ASL3 custom/rpt integration

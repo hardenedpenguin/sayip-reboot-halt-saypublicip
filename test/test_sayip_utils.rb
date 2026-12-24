@@ -105,15 +105,64 @@ class SayIPUtilsTest < Minitest::Test
     end
   end
 
-  def test_char_to_sound_maps_digits_and_symbols
-    assert_equal 'digits/3.ulaw', @utils.send(:char_to_sound, '3')
-    assert_equal 'letters/dot.ulaw', @utils.send(:char_to_sound, '.')
-    assert_nil @utils.send(:char_to_sound, '#')
+  def test_spell_ip_reads_digits_one_at_a_time
+    assert_equal 'one nine two dot one six eight dot zero dot one zero',
+                 @utils.spell_ip('192.168.0.10')
+  end
+
+  def test_tts_argv_defaults
+    assert_equal ['/usr/bin/asl-tts', '-n', '546052', '-t', 'Hello', '-f', '/tmp/x/msg'],
+                 @utils.tts_argv('546052', 'Hello', '/tmp/x/msg')
+  end
+
+  def test_tts_argv_passes_voice_and_supported_speed
+    utils = SayIP::Utils.new(tts_voice: 'en_US-amy-low.onnx', tts_speed: '1.3')
+
+    utils.stub(:tts_supports_length_scale?, true) do
+      assert_equal ['/usr/bin/asl-tts', '-n', '1', '-t', 'Hi', '-v', 'en_US-amy-low.onnx', '-l', '1.3', '-f', 'b'],
+                   utils.tts_argv('1', 'Hi', 'b')
+    end
+  end
+
+  def test_tts_argv_drops_speed_when_unsupported_or_invalid
+    [['1.3', false], ['fast', true], ['0', true]].each do |speed, supported|
+      utils = SayIP::Utils.new(tts_speed: speed)
+      utils.stub(:tts_supports_length_scale?, supported) do
+        _, err = capture_io { refute_includes utils.tts_argv('1', 'Hi', 'b'), '-l' }
+        assert_match(/TTS_SPEED/, err)
+      end
+    end
+  end
+
+  def test_speak_renders_with_asl_tts_and_plays_extensionless_path
+    Dir.mktmpdir do |dir|
+      fake = File.join(dir, 'asl-tts')
+      File.write(fake, <<~SH)
+        #!/bin/sh
+        while [ $# -gt 0 ]; do [ "$1" = -f ] && out="$2"; shift; done
+        head -c 800 /dev/zero > "$out.ul"
+      SH
+      File.chmod(0o755, fake)
+
+      utils = SayIP::Utils.new(tts_binary: fake, playback_padding: 0.0, busy_check: false)
+      played = nil
+      utils.stub(:play_audio, ->(_node, path) { played = path; File.exist?("#{path}.ul") }) do
+        assert utils.speak('546052', 'Hello', wait_for_idle: true)
+      end
+      assert_match(%r{/sayip-tts-[^/]+/msg\z}, played)
+      refute File.exist?(File.dirname(played)), 'rendered audio should be cleaned up'
+    end
+  end
+
+  def test_speak_fails_when_asl_tts_missing
+    utils = SayIP::Utils.new(tts_binary: '/nonexistent/asl-tts')
+    _, err = capture_io { refute utils.speak('546052', 'Hello') }
+    assert_match(/asl3-tts/, err)
   end
 
   def test_config_overrides_merge
-    utils = SayIP::Utils.new(user_agent: 'test-agent/1.0', astsnd: '/tmp/sounds')
+    utils = SayIP::Utils.new(user_agent: 'test-agent/1.0', tts_voice: 'male')
     assert_equal 'test-agent/1.0', utils.config[:user_agent]
-    assert_equal '/tmp/sounds', utils.config[:astsnd]
+    assert_equal 'male', utils.config[:tts_voice]
   end
 end

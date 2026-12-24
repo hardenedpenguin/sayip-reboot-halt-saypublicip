@@ -364,7 +364,6 @@ if [ "$1" = "configure" ]; then
     fi
 
     chown asterisk:asterisk /usr/sbin/sayip-node-utils 2>/dev/null || true
-    chown -R asterisk:asterisk /usr/local/share/asterisk/sounds 2>/dev/null || true
 
     if [ -n "$node_number" ]; then
         install_systemd_service "$node_number"
