@@ -1,3 +1,15 @@
+sayip-node-utils (1.0.19-1) unstable; urgency=medium
+
+  * Load DTMF commands from custom/rpt/sayip.conf using [functions](+)
+    and [functions-main](+TEMPLATES=include); new installs no longer
+    rewrite rpt.conf.
+  * Resolve the announce node from the CLI, NODE in /etc/default/sayip,
+    or every local node, so DTMF commands no longer bake in a node number.
+  * On upgrade, migrate the old functions-sayip include and unwire leftover
+    functions-sayip inheritance from rpt.conf.
+
+ -- "Jory A. Pratt, W5GLE" <geekypenguin@gmail.com>  Mon, 28 Dec 2026 18:40:00 -0600
+
 sayip-node-utils (1.0.18-1) unstable; urgency=medium
 
   * Speak all announcements with asl-tts (Piper) instead of shipped ulaw

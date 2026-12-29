@@ -15,7 +15,7 @@ override_dh_auto_install:
 	# Install example configuration
 	install -d $(CURDIR)/debian/sayip-node-utils/usr/share/doc/sayip-node-utils
 	install -m 644 sayip.conf.example $(CURDIR)/debian/sayip-node-utils/usr/share/doc/sayip-node-utils/
-	install -m 644 etc/default/sayip.example $(CURDIR)/debian/sayip-node-utils/usr/share/doc/sayip-node-utils/
+	install -m 644 etc/default/sayip.example $(CURDIR)/debian/sayip-node-utils/usr/share/doc/sayip-node-utils/sayip.example
 	# Install systemd service example
 	install -d $(CURDIR)/debian/sayip-node-utils/usr/share/doc/sayip-node-utils/examples
 	install -m 644 debian/allstar-sayip.service $(CURDIR)/debian/sayip-node-utils/usr/share/doc/sayip-node-utils/examples/

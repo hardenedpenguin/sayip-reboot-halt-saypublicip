@@ -14,32 +14,49 @@ if [ -f /usr/share/debconf/confmodule ]; then
     . /usr/share/debconf/confmodule
 fi
 
-PENDING_UNWIRE="/var/lib/sayip-node-utils/pending-unwire"
+DTMF_CONF="/etc/asterisk/custom/rpt/sayip.conf"
+DTMF_EXAMPLE="/usr/share/doc/sayip-node-utils/sayip.conf.example"
+DEFAULTS="/etc/default/sayip"
+DEFAULTS_EXAMPLE="/usr/share/doc/sayip-node-utils/sayip.example"
+RPT_CONF="/etc/asterisk/rpt.conf"
 
 is_valid_node_number() {
     echo "$1" | grep -qE '^[0-9]{1,10}$'
 }
 
-# Strip a trailing Asterisk ; comment (and whitespace) from a config line.
 strip_asl_comment() {
     echo "$1" | sed 's/[[:space:]]*;.*//'
 }
 
-# True if inheritance list contains the exact token functions-sayip.
 has_active_functions_sayip() {
     line="$(strip_asl_comment "$1")"
     echo "$line" | grep -qE '\(([^)]*,)?functions-sayip([,)]|$)'
 }
 
-extract_node_from_sayip_conf() {
-    conf="/etc/asterisk/custom/rpt/sayip.conf"
+extract_node_from_defaults() {
+    conf="$DEFAULTS"
     node=""
 
     [ -f "$conf" ] || return 1
 
-    # Use sed -E so '+' matches grep -E; plain sed BRE treats bare '+' as literal
-    # and falsely reports an existing sayip.conf as unrecognized.
-    node="$(grep -E 'sayip-node-utils[[:space:]]+[lphr][[:space:]]+' "$conf" 2>/dev/null | head -1 \
+    node="$(grep -E '^NODE=' "$conf" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]')"
+
+    if is_valid_node_number "$node"; then
+        echo "$node"
+        return 0
+    fi
+
+    return 1
+}
+
+# Old sayip.conf baked the node into the cmd lines. New files omit it.
+extract_node_from_sayip_conf() {
+    conf="$DTMF_CONF"
+    node=""
+
+    [ -f "$conf" ] || return 1
+
+    node="$(grep -E 'sayip-node-utils[[:space:]]+[lphr]([[:space:]]+[0-9]+)?' "$conf" 2>/dev/null | head -1 \
         | sed -nE 's/.*sayip-node-utils[[:space:]]+[lphr][[:space:]]+([0-9][0-9]*).*/\1/p')"
 
     if is_valid_node_number "$node"; then
@@ -50,10 +67,8 @@ extract_node_from_sayip_conf() {
     return 1
 }
 
-# Prefer a functions-NODE stanza that already inherits functions-sayip, else the
-# first ASL3 [NODE](node-main...) stanza in rpt.conf.
 extract_node_from_rpt_conf() {
-    rpt="/etc/asterisk/rpt.conf"
+    rpt="$RPT_CONF"
     node=""
 
     [ -f "$rpt" ] || return 1
@@ -123,6 +138,11 @@ get_node_number() {
         fi
     fi
 
+    if node="$(extract_node_from_defaults 2>/dev/null)" && is_valid_node_number "$node"; then
+        echo "$node"
+        return 0
+    fi
+
     if node="$(extract_node_from_sayip_conf 2>/dev/null)" && is_valid_node_number "$node"; then
         echo "$node"
         return 0
@@ -142,162 +162,182 @@ get_node_number() {
         echo "" >&2
         echo "AllStarLink Node Number Configuration" >&2
         echo "======================================" >&2
-        while ! is_valid_node_number "$node"; do
-            printf "Please enter your AllStarLink node number (1-10 digits): " >&2
+        echo "Leave blank to announce on every local node." >&2
+        while true; do
+            printf "AllStarLink node number (1-10 digits, optional): " >&2
             read -r node || node=""
-            if [ -n "$node" ] && ! is_valid_node_number "$node"; then
-                echo "Invalid node number: $node" >&2
-                node=""
+            if [ -z "$node" ]; then
+                return 1
             fi
+            if is_valid_node_number "$node"; then
+                echo "$node"
+                return 0
+            fi
+            echo "Invalid node number: $node" >&2
         done
-        echo "$node"
-        return 0
     fi
 
     return 1
 }
 
-sayip_conf_node() {
-    extract_node_from_sayip_conf 2>/dev/null || true
+install_defaults() {
+    [ -f "$DEFAULTS" ] && return 0
+    [ -f "$DEFAULTS_EXAMPLE" ] || DEFAULTS_EXAMPLE="/usr/share/doc/sayip-node-utils/sayip.example"
+    [ -f "$DEFAULTS_EXAMPLE" ] || return 0
+
+    cp "$DEFAULTS_EXAMPLE" "$DEFAULTS"
+    chmod 0644 "$DEFAULTS"
+    echo "Default configuration installed at $DEFAULTS"
 }
 
-remember_pending_unwire() {
-    old_node="$1"
-    [ -n "$old_node" ] || return 0
-    mkdir -p "$(dirname "$PENDING_UNWIRE")"
-    echo "$old_node" > "$PENDING_UNWIRE"
-}
-
-clear_pending_unwire() {
-    rm -f "$PENDING_UNWIRE"
-}
-
-# Exit codes:
-#   0 - wrote sayip.conf (stdout may contain previous node)
-#   1 - skipped; existing file already matches node_number (safe to wire)
-#   2 - skipped; existing file unrecognized/incompatible (do not wire)
-install_sayip_conf() {
+# Keep a user-set NODE. Fill it in only when empty and a node was recovered.
+ensure_defaults_node() {
     node_number="$1"
-    force="${2:-}"
-    example="/usr/share/doc/sayip-node-utils/sayip.conf.example"
-    target="/etc/asterisk/custom/rpt/sayip.conf"
-    previous=""
+
+    [ -f "$DEFAULTS" ] || return 0
+    is_valid_node_number "$node_number" || return 0
+
+    if grep -qE '^NODE=' "$DEFAULTS" 2>/dev/null; then
+        current="$(grep -E '^NODE=' "$DEFAULTS" | head -1 | cut -d= -f2- | tr -d '[:space:]')"
+        if [ -n "$current" ]; then
+            return 0
+        fi
+        sed -i "s/^NODE=.*/NODE=${node_number}/" "$DEFAULTS"
+    else
+        printf '\n# Node that speaks announcements.\nNODE=%s\n' "$node_number" >> "$DEFAULTS"
+    fi
+}
+
+legacy_sayip_conf() {
+    conf="$1"
+    [ -f "$conf" ] || return 1
+    grep -qE '^\[functions-sayip\]' "$conf" 2>/dev/null && return 0
+    # shellcheck disable=SC2016
+    grep -qE 'sayip-node-utils[[:space:]]+[lphr][[:space:]]+(\$NODE|[0-9]+)' "$conf" 2>/dev/null
+}
+
+# Preserve custom DTMF codes from the old include when rewriting.
+rewrite_legacy_sayip_conf() {
+    src="$1"
+    dest="$2"
+    local_code=""
+    public_code=""
+    halt_code=""
+    reboot_code=""
+    body=""
+    code=""
+
+    while IFS= read -r line; do
+        body="$(strip_asl_comment "$line")"
+        code="$(echo "$body" | sed -nE 's/^[[:space:]]*([0-9A-Da-d*#]+)[[:space:]]*=.*/\1/p')"
+        [ -n "$code" ] || continue
+        echo "$body" | grep -qE 'sayip-node-utils[[:space:]]+l([[:space:]]|$)' && local_code="$code"
+        echo "$body" | grep -qE 'sayip-node-utils[[:space:]]+p([[:space:]]|$)' && public_code="$code"
+        echo "$body" | grep -qE 'sayip-node-utils[[:space:]]+h([[:space:]]|$)' && halt_code="$code"
+        echo "$body" | grep -qE 'sayip-node-utils[[:space:]]+r([[:space:]]|$)' && reboot_code="$code"
+    done < "$src"
+
+    [ -n "$local_code" ] || local_code="A1"
+    [ -n "$public_code" ] || public_code="A3"
+    [ -n "$halt_code" ] || halt_code="B1"
+    [ -n "$reboot_code" ] || reboot_code="B3"
+
+    cat > "$dest" <<EOF
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;;;;;;;;;;; SayIP Customization ;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;MENU:sayip:functions:Say local/public IP and reboot/halt via DTMF
+;
+; Migrated from the functions-sayip template. DTMF codes were preserved.
+;
+[functions](+)
+${local_code} = cmd,/usr/sbin/sayip-node-utils l
+${public_code} = cmd,/usr/sbin/sayip-node-utils p
+${halt_code} = cmd,/usr/sbin/sayip-node-utils h
+${reboot_code} = cmd,/usr/sbin/sayip-node-utils r
+
+[functions-main](+TEMPLATES=include)
+${local_code} = cmd,/usr/sbin/sayip-node-utils l
+${public_code} = cmd,/usr/sbin/sayip-node-utils p
+${halt_code} = cmd,/usr/sbin/sayip-node-utils h
+${reboot_code} = cmd,/usr/sbin/sayip-node-utils r
+EOF
+}
+
+install_sayip_conf() {
     tmp=""
 
     mkdir -p /etc/asterisk/custom/rpt
 
-    if [ -f "$target" ] && [ "$force" != "force" ]; then
-        existing="$(sayip_conf_node)"
-        if [ -n "$node_number" ] && [ "$existing" = "$node_number" ]; then
-            echo "Configuration file $target already matches node $node_number; leaving unchanged." >&2
-            return 1
-        fi
-        if [ -z "$node_number" ]; then
-            echo "Configuration file $target already exists; leaving unchanged." >&2
-            return 2
-        fi
-        # Unrecognized node: rewrite only if this is still the unconfigured
-        # $NODE placeholder from a prior install without a node number.
-        if [ -z "$existing" ]; then
-            # Intentional literal $NODE placeholder match (not a shell variable).
-            # shellcheck disable=SC2016
-            if grep -qE 'sayip-node-utils[[:space:]]+[lphr][[:space:]]+\$NODE' "$target" 2>/dev/null; then
-                echo "Replacing unconfigured placeholder in $target with node $node_number." >&2
-            else
-                echo "Configuration file $target exists but node number is unrecognized; leaving unchanged." >&2
-                return 2
-            fi
-        fi
-        if [ -n "$existing" ] && [ "$existing" != "$node_number" ]; then
-            echo "Updating $target for node change ($existing -> $node_number)." >&2
-            previous="$existing"
-        fi
+    if [ ! -f "$DTMF_CONF" ]; then
+        [ -f "$DTMF_EXAMPLE" ] || return 0
+        cp "$DTMF_EXAMPLE" "$DTMF_CONF"
+        chmod 0644 "$DTMF_CONF"
+        chown asterisk:asterisk "$DTMF_CONF" 2>/dev/null || true
+        echo "DTMF commands installed at $DTMF_CONF"
+        return 0
     fi
 
-    tmp="$(mktemp "${target}.XXXXXX")"
-
-    if [ -n "$node_number" ]; then
-        sed "s/\$NODE/$node_number/g" "$example" > "$tmp" || {
-            rm -f "$tmp"
-            return 2
-        }
-    else
-        cp "$example" "$tmp" || {
-            rm -f "$tmp"
-            return 2
-        }
+    if ! legacy_sayip_conf "$DTMF_CONF"; then
+        return 0
     fi
 
-    chmod 0644 "$tmp" || {
-        rm -f "$tmp"
-        return 2
-    }
+    tmp="$(mktemp "${DTMF_CONF}.XXXXXX")"
+    rewrite_legacy_sayip_conf "$DTMF_CONF" "$tmp"
+    chmod 0644 "$tmp"
     chown asterisk:asterisk "$tmp" 2>/dev/null || true
-    mv "$tmp" "$target" || {
-        rm -f "$tmp"
-        return 2
-    }
-
-    if [ -n "$previous" ]; then
-        echo "$previous"
-    fi
+    mv "$tmp" "$DTMF_CONF"
+    echo "Migrated $DTMF_CONF to custom/rpt [functions](+) includes."
     return 0
 }
 
-unwire_rpt_for_sayip() {
-    old_node="$1"
+unwire_legacy_rpt() {
     helper="/usr/lib/sayip-node-utils/configure-rpt-sayip.sh"
 
-    [ -n "$old_node" ] || return 0
-    [ -x "$helper" ] || return 1
-
-    if "$helper" --unwire "$old_node"; then
-        return 0
-    fi
-
-    echo "Warning: Failed to remove SayIP mapping for previous node $old_node"
-    return 1
-}
-
-configure_rpt_for_sayip() {
-    node_number="$1"
-    helper="/usr/lib/sayip-node-utils/configure-rpt-sayip.sh"
-
-    [ -n "$node_number" ] || return 0
+    [ -f "$RPT_CONF" ] || return 0
     [ -x "$helper" ] || return 0
 
-    "$helper" "$node_number" || {
-        echo "Warning: Failed to update /etc/asterisk/rpt.conf for node $node_number"
-        return 0
-    }
+    if grep -q 'functions-sayip' "$RPT_CONF" 2>/dev/null; then
+        "$helper" --unwire-all || {
+            echo "Warning: Failed to remove leftover functions-sayip wiring from $RPT_CONF"
+            return 1
+        }
+    fi
 }
 
-retry_pending_unwire() {
-    [ -f "$PENDING_UNWIRE" ] || return 0
+check_rpt_include() {
+    [ -f "$RPT_CONF" ] || return 0
 
-    old_node="$(tr -d '[:space:]' < "$PENDING_UNWIRE")"
-    if ! is_valid_node_number "$old_node"; then
-        clear_pending_unwire
+    if ! grep -qE '^#tryinclude[[:space:]]+"custom/rpt/\*\.conf"' "$RPT_CONF"; then
+        echo "Warning: $RPT_CONF does not include custom/rpt/*.conf;"
+        echo "  the SayIP DTMF commands will not load until it does."
+    fi
+}
+
+reload_app_rpt() {
+    manual='sudo asterisk -rx "module reload app_rpt.so"'
+
+    if ! command -v asterisk >/dev/null 2>&1 || ! systemctl is-active --quiet asterisk 2>/dev/null; then
+        echo "Asterisk is not running; DTMF commands load when it starts."
         return 0
     fi
 
-    echo "Retrying pending SayIP unwire for previous node $old_node..."
-    if unwire_rpt_for_sayip "$old_node"; then
-        clear_pending_unwire
+    output="$(timeout 30 asterisk -rx "module reload app_rpt.so" 2>&1)" || true
+    if echo "$output" | grep -q "reloaded successfully"; then
+        echo "Reloaded app_rpt; DTMF commands are active."
     else
-        echo "Warning: Pending unwire for node $old_node remains at $PENDING_UNWIRE"
+        echo "Warning: app_rpt reload did not succeed: $output"
+        echo "  Check /var/log/asterisk/messages.log, then run: $manual"
     fi
 }
 
 install_systemd_service() {
-    node_number="$1"
     example="/usr/share/doc/sayip-node-utils/examples/allstar-sayip.service"
     target="/etc/systemd/system/allstar-sayip.service"
 
-    [ -n "$node_number" ] || return 0
     [ -f "$example" ] || return 0
 
-    sed "s/NODE_NUMBER_PLACEHOLDER/$node_number/g" "$example" > "$target"
+    cp "$example" "$target"
     chmod 0644 "$target"
     systemctl daemon-reload 2>/dev/null || true
     systemctl enable allstar-sayip.service 2>/dev/null || true
@@ -305,20 +345,17 @@ install_systemd_service() {
 
 if [ "$1" = "configure" ]; then
     node_number=""
+    dtmf_changed=0
+    rpt_changed=0
+
     if node_number="$(get_node_number)"; then
         remember_node_number "$node_number"
     else
-        echo "No node number configured."
-        echo "Use NODE_NUMBER=12345 apt install/reinstall sayip-node-utils or answer debconf."
+        echo "No node number configured; announcements use every local node unless NODE is set."
     fi
 
-    retry_pending_unwire
-
-    if [ ! -f /etc/default/sayip ] && [ -f /usr/share/doc/sayip-node-utils/sayip.example ]; then
-        cp /usr/share/doc/sayip-node-utils/sayip.example /etc/default/sayip
-        chmod 0644 /etc/default/sayip
-        echo "Default configuration installed at /etc/default/sayip"
-    fi
+    install_defaults
+    ensure_defaults_node "$node_number"
 
     if [ -f /etc/sudoers.d/sayip-node-utils ]; then
         chmod 0440 /etc/sudoers.d/sayip-node-utils
@@ -329,48 +366,26 @@ if [ "$1" = "configure" ]; then
         fi
     fi
 
-    if [ -n "$node_number" ]; then
-        previous_node=""
-        conf_status=0
-        if [ ! -f /etc/asterisk/custom/rpt/sayip.conf ]; then
-            install_sayip_conf "$node_number" force >/dev/null || conf_status=$?
-            if [ "$conf_status" -eq 0 ]; then
-                echo "Configuration file created at /etc/asterisk/custom/rpt/sayip.conf"
-            fi
-        else
-            # Status messages go to stderr; previous node (if any) is on stdout.
-            # Exit 1 = already matches; exit 2 = unrecognized (do not wire).
-            conf_status=0
-            previous_node="$(install_sayip_conf "$node_number")" || conf_status=$?
-        fi
-
-        if [ "$conf_status" -eq 2 ]; then
-            echo "Skipping rpt.conf wiring; $node_number does not match preserved sayip.conf commands."
-        else
-            if [ -n "$previous_node" ] && [ "$previous_node" != "$node_number" ]; then
-                if ! unwire_rpt_for_sayip "$previous_node"; then
-                    remember_pending_unwire "$previous_node"
-                else
-                    clear_pending_unwire
-                fi
-            fi
-            configure_rpt_for_sayip "$node_number"
-        fi
-    elif [ ! -f /etc/asterisk/custom/rpt/sayip.conf ]; then
-        install_sayip_conf "" force >/dev/null || true
-        echo "Configuration file created at /etc/asterisk/custom/rpt/sayip.conf (set node number and reinstall)"
-    else
-        echo "Leaving existing /etc/asterisk/custom/rpt/sayip.conf unchanged (no node number available)."
+    [ -f "$DTMF_CONF" ] || dtmf_changed=1
+    if [ -f "$DTMF_CONF" ] && legacy_sayip_conf "$DTMF_CONF"; then
+        dtmf_changed=1
     fi
+    install_sayip_conf
+
+    if [ -f "$RPT_CONF" ] && grep -q 'functions-sayip' "$RPT_CONF" 2>/dev/null; then
+        rpt_changed=1
+        unwire_legacy_rpt
+    fi
+
+    check_rpt_include
 
     chown asterisk:asterisk /usr/sbin/sayip-node-utils 2>/dev/null || true
 
-    if [ -n "$node_number" ]; then
-        install_systemd_service "$node_number"
-        echo "Systemd service allstar-sayip.service installed and enabled"
-    elif [ ! -f /etc/systemd/system/allstar-sayip.service ]; then
-        echo "Boot-time IP announcement service was not created without a node number."
-        echo "Reinstall with NODE_NUMBER=12345 or configure debconf to enable it."
+    install_systemd_service
+    echo "Systemd service allstar-sayip.service installed and enabled"
+
+    if [ "$dtmf_changed" -eq 1 ] || [ "$rpt_changed" -eq 1 ]; then
+        reload_app_rpt
     fi
 fi
 

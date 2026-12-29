@@ -10,12 +10,10 @@ is_valid_node_number() {
     echo "$1" | grep -qE '^[0-9]{1,10}$'
 }
 
-# Strip a trailing Asterisk ; comment (and whitespace) from a config line.
 strip_asl_comment() {
     echo "$1" | sed 's/[[:space:]]*;.*//'
 }
 
-# True if inheritance list contains the exact token functions-sayip.
 has_active_functions_sayip() {
     line="$(strip_asl_comment "$1")"
     echo "$line" | grep -qE '\(([^)]*,)?functions-sayip([,)]|$)'
@@ -25,9 +23,11 @@ node=""
 
 if is_valid_node_number "$NODE_NUMBER"; then
     node="$NODE_NUMBER"
-elif [ -f /etc/asterisk/custom/rpt/sayip.conf ]; then
-    # Use sed -E so '+' matches grep -E; plain sed BRE treats bare '+' as literal
-    # and falsely reports an existing sayip.conf as unrecognized.
+elif [ -f /etc/default/sayip ]; then
+    node="$(grep -E '^NODE=' /etc/default/sayip 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]')"
+fi
+
+if ! is_valid_node_number "$node" && [ -f /etc/asterisk/custom/rpt/sayip.conf ]; then
     node="$(grep -E 'sayip-node-utils[[:space:]]+[lphr][[:space:]]+' /etc/asterisk/custom/rpt/sayip.conf 2>/dev/null \
         | head -1 \
         | sed -nE 's/.*sayip-node-utils[[:space:]]+[lphr][[:space:]]+([0-9][0-9]*).*/\1/p')"

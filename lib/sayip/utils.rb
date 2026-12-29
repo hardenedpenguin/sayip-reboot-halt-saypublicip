@@ -34,6 +34,7 @@ module SayIP
     TTS_TIMEOUT = 120.0
 
     DEFAULT_CONFIG = {
+      node: nil,
       tts_binary: '/usr/bin/asl-tts',
       tts_voice: '',
       tts_speed: '',
@@ -70,6 +71,32 @@ module SayIP
       return false unless node
 
       node.match?(/^\d{1,10}$/)
+    end
+
+    def configured_node
+      node = @config[:node].to_s.strip
+      validate_node(node) ? node : nil
+    end
+
+    def parse_local_nodes(output)
+      output.to_s.each_line.map(&:strip).grep(/\A\d{1,10}\z/).uniq
+    end
+
+    def local_nodes
+      parse_local_nodes(asterisk_capture('rpt localnodes'))
+    end
+
+    # Explicit CLI node wins, then NODE from /etc/default/sayip, then every
+    # local node. DTMF commands omit the node so sayip.conf stays node-agnostic.
+    def announce_nodes(explicit = nil)
+      explicit = explicit.to_s.strip
+      return [explicit] if validate_node(explicit)
+      return [] unless explicit.empty?
+
+      node = configured_node
+      return [node] if node
+
+      local_nodes
     end
 
     def parse_ipv4(text)
@@ -177,53 +204,55 @@ module SayIP
 
     def say_local_ip(node, program_name: $PROGRAM_NAME)
       unless validate_node(node)
-        $stderr.puts "No valid node number supplied - usage: #{program_name} local <node>"
-        exit 1
+        $stderr.puts "No valid node number supplied - usage: #{program_name} local [node]"
+        return false
       end
 
       ips = get_local_ips
       if ips.empty?
         warn 'Warning: No local IP addresses found'
-        return
+        return false
       end
 
       text = ips.map { |ip| "Local I P address #{spell_ip(ip)}." }.join(' ')
-      exit 1 unless speak(node, text, wait_for_idle: true)
+      speak(node, text, wait_for_idle: true)
     end
 
     def say_public_ip(node, program_name: $PROGRAM_NAME)
       unless validate_node(node)
-        $stderr.puts "Usage: #{program_name} public <node_number>"
-        exit 1
+        $stderr.puts "Usage: #{program_name} public [node]"
+        return false
       end
 
       ip = get_public_ip
       unless ip
         $stderr.puts 'Failed to retrieve a valid public IP address from all sources'
-        exit 1
+        return false
       end
 
-      exit 1 unless speak(node, "Public I P address #{spell_ip(ip)}.", wait_for_idle: true)
+      speak(node, "Public I P address #{spell_ip(ip)}.", wait_for_idle: true)
     end
 
-    def halt_system(node, force: false, program_name: $PROGRAM_NAME)
-      unless validate_node(node) || force
-        $stderr.puts "Usage: #{program_name} halt <node>  (or #{program_name} halt --force)"
+    def halt_system(nodes, force: false, program_name: $PROGRAM_NAME)
+      nodes = Array(nodes).select { |node| validate_node(node) }
+      if nodes.empty? && !force
+        $stderr.puts "Usage: #{program_name} halt [node]  (or #{program_name} halt --force)"
         exit 1
       end
 
-      speak(node, HALT_TEXT) if validate_node(node)
+      nodes.each { |node| speak(node, HALT_TEXT) }
 
       run_shutdown(:halt)
     end
 
-    def reboot_system(node, force: false, program_name: $PROGRAM_NAME)
-      unless validate_node(node) || force
-        $stderr.puts "Usage: #{program_name} reboot <node>  (or #{program_name} reboot --force)"
+    def reboot_system(nodes, force: false, program_name: $PROGRAM_NAME)
+      nodes = Array(nodes).select { |node| validate_node(node) }
+      if nodes.empty? && !force
+        $stderr.puts "Usage: #{program_name} reboot [node]  (or #{program_name} reboot --force)"
         exit 1
       end
 
-      speak(node, REBOOT_TEXT) if validate_node(node)
+      nodes.each { |node| speak(node, REBOOT_TEXT) }
 
       run_shutdown(:reboot)
     end
@@ -293,6 +322,8 @@ module SayIP
 
     def apply_config_setting(config, key, value)
       case key
+      when 'NODE'
+        config[:node] = value
       when 'TTS_VOICE'
         config[:tts_voice] = value
       when 'TTS_SPEED'

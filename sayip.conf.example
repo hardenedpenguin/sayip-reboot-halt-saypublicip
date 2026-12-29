@@ -3,11 +3,33 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;MENU:sayip:functions:Say local/public IP and reboot/halt via DTMF
 ;
-; [functions] overrides for SayIP tools (Ruby version)
+; [functions] overrides for SayIP tools. This file is loaded by
+; #tryinclude "custom/rpt/*.conf" in rpt.conf, which sits after the stock
+; [functions-main] and [functions] stanzas but before the node stanzas, so
+; [name](+) appends to them. rpt.conf is not modified on new installs.
 ;
-[functions-sayip](!)
-A1 = cmd,/usr/sbin/sayip-node-utils l $NODE
-A3 = cmd,/usr/sbin/sayip-node-utils p $NODE
-B1 = cmd,/usr/sbin/sayip-node-utils h $NODE
-B3 = cmd,/usr/sbin/sayip-node-utils r $NODE
+; Asterisk copies a template's entries into a child when the child is parsed:
+;   - [functions] was parsed before this file, so it is appended directly.
+;   - Per-node tables such as [functions-NODE](functions-main,...) are parsed
+;     after this file and pick the commands up from functions-main.
+;     "+TEMPLATES=include" is required because a plain (+) does not match
+;     (!) templates.
+;
+; Change the DTMF codes on the left if they collide with your node, keeping
+; both blocks identical. Avoid codes where one is a prefix of another
+; function key.
+;
+; The node number is not baked into these commands. Set NODE in
+; /etc/default/sayip, or leave it empty to announce on every local node.
+;
+[functions](+)
+A1 = cmd,/usr/sbin/sayip-node-utils l
+A3 = cmd,/usr/sbin/sayip-node-utils p
+B1 = cmd,/usr/sbin/sayip-node-utils h
+B3 = cmd,/usr/sbin/sayip-node-utils r
 
+[functions-main](+TEMPLATES=include)
+A1 = cmd,/usr/sbin/sayip-node-utils l
+A3 = cmd,/usr/sbin/sayip-node-utils p
+B1 = cmd,/usr/sbin/sayip-node-utils h
+B3 = cmd,/usr/sbin/sayip-node-utils r

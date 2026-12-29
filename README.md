@@ -23,48 +23,51 @@ sudo apt update
 
 The keyring package adds the GPG signing key and `/etc/apt/sources.list.d/hardenedpenguin.list`.
 
-Install **sayip-node-utils** (replace `12345` with your AllStarLink node number):
+Install **sayip-node-utils**:
+
+```bash
+sudo apt install sayip-node-utils
+```
+
+Optionally pin announcements to one node:
 
 ```bash
 sudo NODE_NUMBER=12345 apt install sayip-node-utils
 ```
 
-On an interactive install, debconf may prompt for the node number instead. Upgrades reuse the node number from your existing `sayip.conf` — you do not need to pass `NODE_NUMBER` again:
+On an interactive install, debconf may prompt for a node number. Leave it blank to announce on every local node. Upgrades reuse `NODE` from `/etc/default/sayip` or recover it from the previous install.
 
-```bash
-sudo apt update
-sudo apt upgrade sayip-node-utils
-```
+A first install or a migration reloads `app_rpt` so the DTMF commands work right away.
 
 ### What gets installed
 
 This will:
 - Install the `sayip-node-utils` Ruby script to `/usr/sbin/sayip-node-utils`
-- Install the core library and `configure-rpt-sayip.sh` to `/usr/lib/sayip-node-utils/`
+- Install the core library and leftover-wiring helper to `/usr/lib/sayip-node-utils/`
 - Pull in `asl3-tts` for speech
 - Install `/etc/default/sayip` and `/etc/sudoers.d/sayip-node-utils`
-- Create `/etc/asterisk/custom/rpt/sayip.conf` with DTMF commands for your node (existing customized files are left alone unless the node number changes)
-- Update `/etc/asterisk/rpt.conf` so `functions`, `phone_functions`, and `link_functions` use your node's SayIP function table (needed for IAX/phone DTMF)
+- Create `/etc/asterisk/custom/rpt/sayip.conf` with DTMF commands that append to `[functions]` and `[functions-main]`
 - Enable a systemd service (`allstar-sayip.service`) that announces the local IP on boot
 
-The node number can be supplied at install time via the `NODE_NUMBER` environment variable, debconf, or an interactive prompt. On noninteractive installs, the package also tries `/etc/asterisk/rpt.conf` and `/etc/internet-monitor.conf` when present.
+Stock ASL3 loads `custom/rpt/*.conf` from `rpt.conf`. If the installer warns that the include is missing, add it, then reload `app_rpt`:
+
+```bash
+sudo asterisk -rx "module reload app_rpt.so"
+```
+
+If your node uses a custom functions table, it needs to inherit `functions-main` and be defined after the `custom/rpt` include.
+
+The node number can be supplied at install time via the `NODE_NUMBER` environment variable, debconf, or an interactive prompt. Leave it blank to announce on every local node. On noninteractive installs, the package also tries `/etc/default/sayip`, the previous `sayip.conf`, `/etc/asterisk/rpt.conf`, and `/etc/internet-monitor.conf` when present. The boot service no longer needs a node number in the unit file.
 
 ### Post-Installation
 
-After installation:
+Upgrades migrate the old `functions-sayip` include and remove leftover `rpt.conf` wiring. If DTMF does not respond after an upgrade:
 
-1. **Reload app_rpt** so DTMF and `rpt.conf` changes take effect:
-   ```bash
-   sudo asterisk -rx "module reload app_rpt.so"
-   ```
+```bash
+sudo asterisk -rx "module reload app_rpt.so"
+```
 
-   If the node stanza did not exist yet when the package was installed, add the node with `asl-menu`, then either reinstall or run:
-   ```bash
-   sudo /usr/lib/sayip-node-utils/configure-rpt-sayip.sh YOUR_NODE_NUMBER
-   sudo asterisk -rx "module reload app_rpt.so"
-   ```
-
-2. Optional: use **asl-menu → Customization** if you prefer managing other custom function packs there; SayIP wiring is applied by the package itself.
+Optional: use **asl-menu → Customization** if you prefer managing other custom function packs there.
 
 ---
 
@@ -105,6 +108,7 @@ Copy only the variables you want to add or change; leave your existing values in
 
 | Variable | Purpose |
 |----------|---------|
+| `NODE` | Node that speaks announcements; empty means every local node |
 | `TTS_VOICE` | Piper voice for `asl-tts -v` (a model in `/var/lib/piper-tts` or an asl3-tts 3.x preset such as `male`/`female`); empty uses the default voice |
 | `TTS_SPEED` | Piper length scale for `asl-tts -l` (asl3-tts 3.0+); above `1.0` is slower, e.g. `1.3`; empty uses the voice's speed |
 | `PLAYBACK_PADDING` | Extra seconds added after calculated ulaw playback |
@@ -143,24 +147,13 @@ Manual use as root still works directly; non-root manual use requires `sudo`.
 
 ### Changing the Node Number
 
-If you need to change the node number after installation, the easiest path is a reinstall (updates `sayip.conf`, the systemd unit, and `rpt.conf` wiring):
+DTMF codes live in `/etc/asterisk/custom/rpt/sayip.conf` and do not include a node number. To pin announcements to one node, set `NODE=` in `/etc/default/sayip`. Leave `NODE` empty to announce on every local node.
+
+If you change DTMF codes, keep both blocks in `sayip.conf` identical, then reload:
 
 ```bash
-sudo NODE_NUMBER=NEW_NODE_NUMBER apt install --reinstall sayip-node-utils
 sudo asterisk -rx "module reload app_rpt.so"
 ```
-
-To change it manually:
-
-1. Edit `/etc/asterisk/custom/rpt/sayip.conf` and replace the node number in the DTMF commands
-2. Edit `/etc/systemd/system/allstar-sayip.service` and update the node number in the `ExecStart` line
-3. Reload systemd: `sudo systemctl daemon-reload`
-4. Update `rpt.conf` wiring (unwire the old node, then configure the new one):
-   ```bash
-   sudo /usr/lib/sayip-node-utils/configure-rpt-sayip.sh --unwire OLD_NODE_NUMBER
-   sudo /usr/lib/sayip-node-utils/configure-rpt-sayip.sh NEW_NODE_NUMBER
-   ```
-5. Reload app_rpt: `sudo asterisk -rx "module reload app_rpt.so"` or `sudo systemctl restart asterisk`
 
 ---
 
@@ -221,15 +214,15 @@ Purging also removes `/etc/default/sayip` and `/etc/sudoers.d/sayip-node-utils`.
 You can also run the script manually from the command line:
 
 ```bash
-sudo /usr/sbin/sayip-node-utils local NODE_NUMBER
-sudo /usr/sbin/sayip-node-utils public NODE_NUMBER
-sudo /usr/sbin/sayip-node-utils halt NODE_NUMBER
-sudo /usr/sbin/sayip-node-utils reboot NODE_NUMBER
+sudo /usr/sbin/sayip-node-utils local
+sudo /usr/sbin/sayip-node-utils public
+sudo /usr/sbin/sayip-node-utils halt
+sudo /usr/sbin/sayip-node-utils reboot
 ```
 
-Short options are also available: `l`, `p`, `h`, `r` instead of `local`, `public`, `halt`, `reboot`.
+Pass a node number to announce on that node only. Short options are also available: `l`, `p`, `h`, `r`.
 
-Halt and reboot require a valid node number unless `--force` is used (no audio notification):
+Halt and reboot can run without audio using `--force`:
 
 ```bash
 sudo /usr/sbin/sayip-node-utils halt --force

@@ -1,6 +1,10 @@
 # Configuration for sayip-node-utils
 # Copy to /etc/default/sayip or let the package install this file on first install.
 
+# Node that speaks announcements. Leave empty to announce on every local
+# node (from "asterisk -rx 'rpt localnodes'").
+NODE=
+
 # Piper voice passed to asl-tts -v: a model in /var/lib/piper-tts such as
 # en_US-amy-low.onnx, or an asl3-tts 3.x preset (male, female).
 # Empty uses the asl-tts default voice.
