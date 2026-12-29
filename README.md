@@ -41,7 +41,7 @@ sudo asterisk -rx "module reload app_rpt.so"
 
 If your node uses a custom functions table, it needs to inherit `functions-main` and be defined after the `custom/rpt` include.
 
-**Linked nodes:** DTMF from a connected link can run these commands, including halt and reboot. Limit who can send DTMF through a link if remote operators should not control the node.
+Linked and phone users can run these commands unless `link_functions` and `phone_functions` use a table without SayIP. See [Local-only DTMF](#local-only-dtmf).
 
 Upgrades from older SayIP releases rewrite the DTMF include and drop leftover `functions-sayip` wiring in `rpt.conf`.
 
@@ -77,6 +77,46 @@ sudo asterisk -rx "module reload app_rpt.so"
 ```
 
 Avoid codes that are a prefix of another function key.
+
+### Local-only DTMF
+
+A linked node can send commands to your node after `*4` plus your node number. Stock ASL3 uses the same command table for the local radio, links, and phone/IAX users, so a remote operator can run `*A1`, `*B1`, and `*B3` unless those paths use a different table.
+
+To keep SayIP on the local radio and block it from links and phone users, give those paths a copy of the stock command set taken **before** `custom/rpt` is loaded. After that include, `[functions-main]` already contains the SayIP commands.
+
+In `/etc/asterisk/rpt.conf`, add these two stanzas immediately **above** the `custom/rpt` includes:
+
+```ini
+; Copy the stock command set before custom/rpt is loaded.
+; After the include, [functions-main] also has SayIP commands.
+[functions-link](functions-main)
+[functions-phone](functions-main)
+
+#tryinclude "custom/rpt.conf"
+#tryinclude "custom/rpt/*.conf"
+```
+
+In your node stanza, keep local `functions` as they are, and point the remote paths at the new tables. Replace `functions-NODE` with your node’s current table name if you use one:
+
+```ini
+functions = functions-NODE
+phone_functions = functions-phone
+link_functions = functions-link
+```
+
+On a stock node that still uses `functions = functions`, leave that line unchanged and set only `phone_functions` and `link_functions`.
+
+Reload:
+
+```bash
+sudo asterisk -rx "module reload app_rpt.so"
+```
+
+Local `*A1` / `*A3` / `*B1` / `*B3` still work. A remote `*4<node>` then `*B3` does not halt the node. Link and phone users keep the normal commands such as connect, disconnect, command mode, and status.
+
+`[functions-link]` and `[functions-phone]` must stay above the `custom/rpt` includes. If they are placed after the include, they inherit the SayIP commands and the lock does not work.
+
+This lock also keeps other per-node extras, such as a custom skydescribe table, on the local radio only.
 
 ### Runtime settings (`/etc/default/sayip`)
 
